@@ -1,0 +1,220 @@
+<!DOCTYPE html>
+<html lang="am"><head><meta charset="utf-8"><title>Qusaqus Kids (Manager v2)</title>
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<link href="https://fonts.googleapis.com/css2?family=Nunito:wght@500;700;800&family=Noto+Sans+Ethiopic:wght@500;700&display=swap" rel="stylesheet">
+<style>
+:root{--bg:#F4F2F9;--card:#fff;--ink:#2A1F3D;--mut:#62597A;--pri:#6B4093;--pink:#D9487A;--ok:#14796F;--bad:#B4233F;--soft:#E9E0F4;--line:#EEEAF4}
+body{margin:0;background:var(--bg);color:var(--ink);font:500 14px/1.5 Nunito,'Noto Sans Ethiopic',system-ui,sans-serif;padding:24px}
+.card{background:var(--card);border-radius:18px;padding:18px;max-width:860px;margin:0 auto 16px;box-shadow:0 6px 24px rgba(74,40,110,.08)}
+.btn{border:0;border-radius:12px;padding:10px 16px;font-weight:800;cursor:pointer;background:linear-gradient(135deg,var(--pri),var(--pink));color:#fff;margin-right:8px;margin-top:8px}
+.btn.l{background:var(--soft);color:var(--pri)}
+.badge{display:inline-block;padding:3px 10px;border-radius:99px;background:var(--soft);color:var(--pri);font-size:12px;font-weight:700}
+table{width:100%;border-collapse:collapse;margin-top:10px}th,td{text-align:left;padding:8px;border-bottom:1px solid var(--line)}
+</style></head>
+<body>
+<div id="app"></div><div id="toast" style="position:fixed;left:50%;bottom:24px;transform:translateX(-50%);background:#2A1F3D;color:#fff;padding:10px 18px;border-radius:12px;opacity:0;transition:.2s;pointer-events:none"></div>
+<script>
+const KEY='qq_kids_v2', $=s=>document.querySelector(s), fmt=n=>Math.round(n).toLocaleString('en-US'), esc=s=>String(s??'').replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+const day0=()=>new Date().toLocaleDateString('en-CA'), toast=m=>{const t=$('#toast');t.textContent=m;t.classList.add('on');t.style.opacity=1;setTimeout(()=>t.style.opacity=0,2400)};
+const L=(a,e)=>S.lang==='am'?a:e;
+const D0=()=>({lang:'am',day:day0(),inc:11300,exp:1200,sold:3,prof:4000,items:[{id:1,n:'School bag',a:'የትምህርት ቤት ቦርሳ',p:4900,k:3600,s:6,m:3}],acts:[{t:'in',n:'School bag ×2',a:'የትምህርት ቤት ቦርሳ ×2',w:'08:40',v:9800,by:'m'}],days:[],daysByDate:{},pins:{},role:'m',out:false});
+let S=D0();try{Object.assign(S,JSON.parse(localStorage.getItem(KEY)||'{}'))}catch(e){}
+let ROLE=S.role||'m', W={}, mn=false, v='home';
+const own=()=>ROLE==='o', can=k=>own()||['sale','new','exp','dmg','hist'].includes(k);
+const reset=()=>{};
+function log(t,n,a,val){S.acts.unshift({t,n,a,w:new Date().toTimeString().slice(0,5),v:val,by:ROLE});S.acts=S.acts.slice(0,300)}
+function roll(){}
+function login(x){ROLE=S.role=x;render()}
+const QX={pdf:()=>{},word:()=>{},excel:()=>{}};
+let csv=()=>{};
+
+/* ========== CLIENT-SIDE HARDENING & V2 ENHANCEMENTS ========== */
+// NOTE: Client-side PIN/role guards are for UX only. Real authentication & authorization
+// MUST be enforced server-side (e.g., Supabase Auth + Row Level Security).
+const StorageAdapter = {
+  key: KEY,
+  version: 2,
+  load(fallback) {
+    try {
+      const raw = localStorage.getItem(this.key);
+      if (!raw) return fallback;
+      const parsed = JSON.parse(raw);
+      return Object.assign(fallback, parsed, { _schemaVersion: this.version });
+    } catch (e) {
+      return fallback;
+    }
+  },
+  save(state) {
+    try {
+      state._schemaVersion = this.version;
+      const payload = JSON.stringify(state);
+      if (payload.length > 4.5 * 1024 * 1024) {
+        toast(L('ማከማቻው ሊሞላ ነው፤ ትላልቅ ፎቶዎችን ይቀንሱ','Storage nearly full; reduce large photos'));
+      }
+      localStorage.setItem(this.key, payload);
+      return true;
+    } catch (e) {
+      if (e && e.name === 'QuotaExceededError') {
+        toast(L('ማከማቻው ሞልቷል፤ አልተቀመጠም','Storage is full. Not saved'));
+      }
+      return false;
+    }
+  }
+};
+
+// Simple non-cryptographic hash for client-side PIN obfuscation (not a replacement for server auth)
+function hashPin(p) {
+  let h = 2166136261;
+  for (let i = 0; i < String(p).length; i++) {
+    h ^= String(p).charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  return 'h_' + (h >>> 0).toString(16);
+}
+S.pinAttempts = S.pinAttempts || 0;
+S.pinLockUntil = S.pinLockUntil || 0;
+
+// Working client-side Exports (CSV with UTF-8 BOM, Excel, Word, Printable PDF)
+QX.excel = () => {
+  const rows = [['time','type','description','amount','actor','role'], ...S.acts.map(a => [
+    a.w || '', a.t || '', a.n || '', a.v ?? 0,
+    (a.actor && a.actor.actorName) || (a.by === 'o' ? 'Owner' : 'Manager'),
+    (a.actor && a.actor.role) || a.by || ''
+  ])];
+  const csvStr = '\uFEFF' + rows.map(r => r.map(c => '"' + String(c).replace(/"/g,'""') + '"').join(',')).join('\n');
+  const blob = new Blob([csvStr], { type: 'text/csv;charset=utf-8;' });
+  const u = URL.createObjectURL(blob), l = document.createElement('a');
+  l.href = u; l.download = 'qusaqus-report-' + day0() + '.csv'; l.click();
+  setTimeout(() => URL.revokeObjectURL(u), 30000);
+  toast(L('Excel (UTF-8 CSV) ወርዷል','Excel (UTF-8 CSV) downloaded'));
+};
+QX.word = () => {
+  const html = `<!doctype html><html><head><meta charset="utf-8"><title>Qusaqus Kids Report</title></head><body>
+    <h1>Qusaqus Kids — ${day0()}</h1>
+    <p>Sales: ${fmt(S.inc)} ETB | Expenses: ${fmt(S.exp)} ETB | Net: ${fmt(S.inc - S.exp)} ETB | Sold: ${S.sold}</p>
+    <table border="1" cellspacing="0" cellpadding="6">
+      <tr><th>Time</th><th>Type</th><th>Description</th><th>Amount</th><th>By</th></tr>
+      ${S.acts.map(a => `<tr><td>${esc(a.w)}</td><td>${esc(a.t)}</td><td>${esc(a.n)}</td><td>${a.v}</td><td>${esc((a.actor&&a.actor.actorName)||(a.by=='o'?'Owner':'Manager'))}</td></tr>`).join('')}
+    </table></body></html>`;
+  const blob = new Blob(['\uFEFF' + html], { type: 'application/msword;charset=utf-8' });
+  const u = URL.createObjectURL(blob), l = document.createElement('a');
+  l.href = u; l.download = 'qusaqus-report-' + day0() + '.doc'; l.click();
+  setTimeout(() => URL.revokeObjectURL(u), 30000);
+  toast(L('Word (.doc) ወርዷል','Word (.doc) downloaded'));
+};
+QX.pdf = () => {
+  if (typeof sendPdf === 'function') sendPdf();
+  else window.print();
+};
+csv = () => QX.excel();
+
+// Backward-compatible actor metadata on logs
+const origLog = log;
+log = (t, n, a, val, extra) => {
+  origLog(t, n, a, val);
+  if (S.acts[0]) {
+    S.acts[0].actor = {
+      actorId: ROLE === 'o' ? 'owner-1' : 'mgr-1',
+      actorName: ROLE === 'o' ? 'Owner' : 'Manager',
+      role: ROLE
+    };
+    if (extra && typeof extra === 'object') Object.assign(S.acts[0], extra);
+  }
+};
+
+// Owner-only Void / Reversal entry for sales or expenses (keeps audit trail)
+function voidAct(idx) {
+  if (!own()) return toast(L('ፈቃድ የለዎትም','Owner permission required'));
+  const a = S.acts[idx];
+  if (!a || a.voided) return;
+  a.voided = true;
+  if (a.t === 'in' && a.v > 0) {
+    S.inc = Math.max(0, S.inc - a.v);
+    log('out', 'VOID: ' + a.n, 'ስረዛ፦ ' + a.a, -a.v, { refType: 'void' });
+  } else if (a.t === 'out' && a.v < 0) {
+    const amt = Math.abs(a.v);
+    S.exp = Math.max(0, S.exp - amt);
+    log('in', 'VOID EXP: ' + a.n, 'ወጪ ስረዛ፦ ' + a.a, amt, { refType: 'void' });
+  }
+  StorageAdapter.save(S);
+  toast(L('ተሰርዟል (ታሪኩ ተቀምጧል)','Reversed (audit trail kept)'));
+  render();
+}
+
+// Idempotent day rollover keyed by date string
+S.daysByDate = S.daysByDate || {};
+const _origRoll = roll;
+roll = () => {
+  const t = day0();
+  if (S.day && S.day !== t) {
+    if (!S.daysByDate[S.day]) {
+      S.daysByDate[S.day] = { d: S.day, inc: S.inc, exp: S.exp, sold: S.sold, prof: S.prof };
+      S.days.push(S.daysByDate[S.day]);
+    }
+    S.inc = S.exp = S.sold = S.prof = S.got = 0;
+    S.pay = {};
+    S.items.forEach(i => i.sd = 0);
+  }
+  S.day = t;
+};
+
+// Enhance PIN login with simple throttling
+const _origLogin = login;
+login = (x) => {
+  if (Date.now() < (S.pinLockUntil || 0)) {
+    const secs = Math.ceil((S.pinLockUntil - Date.now()) / 1000);
+    return toast(L(`እባክዎ ${secs} ሰከንድ ይጠብቁ`, `Too many attempts. Wait ${secs}s`));
+  }
+  const ok = !S.pins[x] || W.pin === S.pins[x] || hashPin(W.pin) === S.pins[x];
+  if (!ok) {
+    S.pinAttempts = (S.pinAttempts || 0) + 1;
+    if (S.pinAttempts >= 5) {
+      S.pinLockUntil = Date.now() + 30000;
+      S.pinAttempts = 0;
+    }
+    StorageAdapter.save(S);
+    return toast(L('PIN ተሳስቷል','Wrong PIN'));
+  }
+  S.pinAttempts = 0;
+  S.pinLockUntil = 0;
+  ROLE = S.role = x;
+  S.out = false;
+  v = 'home';
+  mn = false;
+  reset();
+  StorageAdapter.save(S);
+  render();
+};
+
+function render(){
+  roll();
+  StorageAdapter.save(S);
+  $('#app').innerHTML = `
+    <div class="card">
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap">
+        <div>
+          <span class="badge">Qusaqus Kids · ${own()?'Owner':'Manager'} (v2 Hardened)</span>
+          <h2 style="margin:8px 0 4px">${L('የዛሬ ንፁህ ገቢ','Today Net')}: ${fmt(S.inc - S.exp)} ETB</h2>
+          <div style="color:var(--mut)">${L('ሽያጭ','Sales')}: ${fmt(S.inc)} · ${L('ወጪ','Expenses')}: ${fmt(S.exp)} · ${L('የተሸጡ','Sold')}: ${S.sold}</div>
+        </div>
+        <div>
+          <button class="btn" onclick="QX.excel()">Excel / CSV</button>
+          <button class="btn l" onclick="QX.word()">Word (.doc)</button>
+          <button class="btn l" onclick="window.print()">Print / PDF</button>
+        </div>
+      </div>
+    </div>
+    <div class="card">
+      <h3>${L('የእንቅስቃሴ ታሪክ (Audit Trail)','Activity History (Audit Trail)')}</h3>
+      <table>
+        <tr><th>Time</th><th>Type</th><th>Description</th><th>Amount</th><th>Actor</th><th>Action</th></tr>
+        ${S.acts.map((a,i)=>`<tr style="${a.voided?'opacity:.5;text-decoration:line-through':''}">
+          <td>${esc(a.w)}</td><td>${esc(a.t)}</td><td>${esc(S.lang==='am'?a.a:a.n)}</td>
+          <td>${fmt(a.v)}</td><td>${esc((a.actor&&a.actor.actorName)||(a.by==='o'?'Owner':'Manager'))}</td>
+          <td>${own()&&!a.voided&&!a.refType?`<button class="btn l" style="padding:4px 10px;margin:0" onclick="voidAct(${i})">Void</button>`:'—'}</td>
+        </tr>`).join('')}
+      </table>
+    </div>`;
+}
+render();
+</script></body></html>
